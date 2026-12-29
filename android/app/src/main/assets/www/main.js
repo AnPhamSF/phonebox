@@ -5,6 +5,7 @@ import { designGrid, gridForViewport, hasUprightLayout, landscapePlace, placeWid
 import { W, widgetDef, typeClass } from './registry.js';
 import './appearance.js';
 import { depthMotion } from './theme-depth.js';
+import { setLiquidGlassMotion } from './theme-liquid-glass.js';
 import { refreshAccess, startBrowserPanel } from './browser.js';
 import { cardEditActive, cardEditCheck, cardEditRebuilt, exitCardEdit, startCardEdit } from './card-edit.js';
 import './tones.js';
@@ -6275,7 +6276,7 @@ if (lightQuery?.addEventListener) lightQuery.addEventListener('change', systemTh
 function applyTheme() {
   const chosen = cfg.display?.theme;
   const theme = chosen === 'system' ? (systemIsLight() ? 'white' : 'default') : chosen;
-  const name = ['amoled', 'midnight', 'warm', 'graphite', 'white', 'instrument', 'terminal', 'neumorphism', 'depth', 'umber', 'slate', 'paper'].includes(theme) ? theme : 'default';
+  const name = ['amoled', 'midnight', 'warm', 'graphite', 'white', 'instrument', 'terminal', 'neumorphism', 'depth', 'liquid-glass', 'umber', 'slate', 'paper'].includes(theme) ? theme : 'default';
   // Paper is the White theme's light rules with its own colours (style.css, body[data-palette="paper"])
   const paper = name === 'paper';
   for (const el of [document.body, document.documentElement]) {
@@ -6292,6 +6293,7 @@ function applyTheme() {
   }
   cssVars.clear(); // widgets built right after this read the new colours; the observers tell only later
   depthMotion(name === 'depth');
+  setLiquidGlassMotion(name === 'liquid-glass');
   return name;
 }
 
@@ -6317,14 +6319,13 @@ export function applyDisplay() {
   applyEInk(d.eInk === true);
   applyNightText();
   // the default teal accent was picked for the default look; the instrument theme keeps its signal orange unless the
-  // user chose a colour of their own (#1260)
-  // and the terminal theme its phosphor green
+  // user chose a colour of their own (#1260), the terminal theme its phosphor green, and liquid glass its luminous blue
   const stock = !d.accent || d.accent.toLowerCase() === '#2dd4bf';
   const quietAccent = { umber: '214, 160, 110', slate: '122, 162, 196', paper: '15, 118, 110' }[theme];
-  const accent = (theme === 'instrument' || theme === 'terminal' || quietAccent) && stock ? null : hexToRgb(d.accent);
+  const accent = (theme === 'instrument' || theme === 'terminal' || theme === 'liquid-glass' || quietAccent) && stock ? null : hexToRgb(d.accent);
   const before = DEFAULT_AMBIENT;
   const beforeTint = artTint;
-  DEFAULT_AMBIENT = accent || (theme === 'instrument' ? '255, 106, 43' : theme === 'terminal' ? '51, 255, 102' : quietAccent || '45, 212, 191');
+  DEFAULT_AMBIENT = accent || (theme === 'instrument' ? '255, 106, 43' : theme === 'terminal' ? '51, 255, 102' : theme === 'liquid-glass' ? '56, 152, 255' : quietAccent || '45, 212, 191');
   document.documentElement.style.setProperty('--accent', `rgb(${DEFAULT_AMBIENT})`);
   displayTint = tintLevel(d.artTint);
   tintBoundsOf = null; // the theme may have changed its text colours: read them again

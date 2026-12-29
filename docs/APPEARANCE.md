@@ -173,6 +173,34 @@ glass, sheen and shadows are replaced by a solid card with a plain border.
 
 The screenshots use the web demo's sample data.
 
+## Liquid Glass theme
+
+**Settings › Display › Theme › Liquid Glass** renders the panel as ultra-clear translucent glass cards floating over a
+calm, static luminous aurora canvas (`#070b14`).
+
+![Liquid Glass theme: clock, media and PC stats](screenshots/liquid-glass-theme-home.png)
+
+- **Ultra-clear glass without live card blur:** cards, shortcut keys, process rows and AI quota tiles use clear
+  translucent fills (`rgba(248, 248, 248, 0.07)`), a single vertical top/bottom luminous meniscus sheen, 1px optical
+  borders and crisp zero-blur specular rim catchlights — with no `backdrop-filter` or outer blur drop-shadows on
+  scrolling tiles, keeping swipes smooth even on low-end mobile GPUs while maintaining text contrast of at least 4.5:1
+  (including under a white accent).
+- **Floating capsule chrome & overlays:** page dots, navigation pills, permission prompts, page overview and sheets sit
+  on elevated capsule and frosted glass layers (modest `backdrop-filter` blur is enabled on static overlays for desktop
+  fine pointers only).
+- **Luminous blue default accent:** when the accent is left at the stock teal, Liquid Glass uses luminous blue
+  (`#3898ff`); a custom accent colour is kept.
+- **Tap-only rim feedback:** tapping interactive controls (keys, process rows, overlay buttons and deck actions)
+  brightens their specular edge without scroll or pointermove listeners. Feedback is turned off automatically with
+  **Reduce motion**, **E-ink screen**, or **Safe graphics**.
+
+Appearance overrides (radius, border, shadow, Flat, Content only and Glass surfaces) and **Thick sliders** still take
+precedence, and a wallpaper or **Vivid** / **Immersive** album-art tint replaces the ambient canvas behind the glass.
+With **Disable shadows** on, cards keep a crisp hairline border; with **Safe graphics** on, layered translucent rims
+remain readable without filters; with **E-ink screen** on, glass effects fall back to solid cards with plain borders.
+
+The screenshots use the web demo's sample data.
+
 ## Quiet themes and Font
 
 **Settings › Display › Theme** also has three quiet themes: **Umber** (a warm dark), **Slate** (a blue-grey dark) and
