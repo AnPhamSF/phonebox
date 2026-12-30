@@ -24,7 +24,8 @@ const CARDS = '.w.card:not([data-widget-surface="flat"]):not([data-widget-surfac
 // plus inner AI Quota cards (.q-grid > .q-card), shortcut/button keys (.key:not(.k-cover)), and process rows (.proc),
 // while skipping opaque/special surfaces (flat, borderless, bare-html, .w-image, .pet-screen-box, .k-cover).
 const GL_CARDS = [
-  '.w.card:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]):not(.w-shortcuts):not(.w-processes):not(.w-quotas):not(.w-image):not(.w-discord-bar):not(.bare-html):not(.pet-screen-box)',
+  '.w.card:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]):not(.w-shortcuts):not(.w-processes):not(.w-quotas):not(.w-note):not(.w-image):not(.w-discord-bar):not(.bare-html):not(.pet-screen-box)',
+  '.w.w-note:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]):not(.bare-html)',
   '.w.card.w-discord-bar[data-discord-bar-background="theme"]:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"])',
   '.w.w-quotas:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]) .q-grid > .q-card',
   '.w:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]) .key:not(.k-cover)',
@@ -520,7 +521,7 @@ function syncMode() {
   // Reduced motion dynamically steps down from WebGL to crisp static Tier 2 Canvas (and can restore when turned off)
   if (wantsReducedMotion()) {
     if (glEngine) stopWebGL();
-    if (!usable()) { clearAllCanvas(); return; }
+    if (!usable()) { run++; clearAllCanvas(); return; }
     if (shifting()) { run++; plan(); } else draw();
     return;
   }

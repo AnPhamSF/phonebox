@@ -1006,6 +1006,22 @@ export function createLiquidGlassGL(opts) {
     return true;
   }
 
+  function hasMissingVisiblePage(scrollX, scrollY, subOpen) {
+    for (const page of pager.children) {
+      if (!page.classList.contains('page')) continue;
+      if (page.classList.contains('later') || page.querySelector(':scope > .page-bg')) continue;
+      const isSub = page.classList.contains('sub-page');
+      const hiddenBySub = (subOpen && !page.classList.contains('sub-on')) || (!subOpen && isSub && !page.classList.contains('sub-on'));
+      if (hiddenBySub) continue;
+      if (!isSub) {
+        const x0 = page.offsetLeft, y0 = page.offsetTop;
+        if (x0 + pageW <= scrollX + 1 || x0 >= scrollX + viewW - 1 || y0 + pageH <= scrollY + 1 || y0 >= scrollY + viewH - 1) continue;
+      }
+      if (!pageCache.some((pg) => pg.page === page)) return true;
+    }
+    return false;
+  }
+
   function renderFrame(now) {
     if (destroyed || !sharpTex || !fboB || viewW <= 0 || viewH <= 0) return false;
     if (isPaused()) return false;
@@ -1015,13 +1031,8 @@ export function createLiquidGlassGL(opts) {
     const subOpen = pager.classList.contains('sub-open');
 
     const anchorMoved = updateAnchorPosition(scrollX, scrollY, subOpen);
-    if (anchorMoved) {
-      const hasAnyInWindow = pageCache.some((pg) => {
-        const ox = pg.isSub ? 0 : pg.offsetLeft - anchorX;
-        const oy = pg.isSub ? 0 : pg.offsetTop - anchorY;
-        return ox + pageW >= 0 && ox <= cssW && oy + pageH >= 0 && oy <= cssH;
-      });
-      if (!hasAnyInWindow) rebuildLayoutCache();
+    if ((anchorMoved || scrollingNow) && hasMissingVisiblePage(scrollX, scrollY, subOpen)) {
+      rebuildLayoutCache();
     }
 
     const fading = pager.classList.contains('fade');
@@ -1234,7 +1245,8 @@ export function createLiquidGlassGL(opts) {
       if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       lastFrameAt = 0;
     } else if (!destroyed) {
-      wake(0);
+      sync();
+      if (sharpTex && fboB && pageCache.length > 0) wake(0);
     }
   }
 

@@ -371,8 +371,9 @@ test('unified Liquid Glass covers AI Quotas (.q-card), Shortcuts (.key), Process
           { id: 'cpu', type: 'stat', x: 0, y: 0, w: 4, h: 3, options: { metric: 'cpu' }, appearance: { style: 'glass' } },
           { id: 'flat', type: 'stat', x: 4, y: 0, w: 4, h: 3, options: { metric: 'ram' }, appearance: { style: 'flat' } },
           { id: 'keys', type: 'shortcuts', x: 8, y: 0, w: 4, h: 3 },
-          { id: 'quotas', type: 'quotas', x: 0, y: 3, w: 6, h: 3 },
-          { id: 'procs', type: 'processes', x: 6, y: 3, w: 6, h: 3 },
+          { id: 'quotas', type: 'quotas', x: 0, y: 3, w: 5, h: 3 },
+          { id: 'procs', type: 'processes', x: 5, y: 3, w: 5, h: 3 },
+          { id: 'sticky', type: 'note', x: 10, y: 3, w: 2, h: 3, options: { text: 'Hi', color: '#fbbf24' } },
         ],
       }],
     }));
@@ -382,12 +383,14 @@ test('unified Liquid Glass covers AI Quotas (.q-card), Shortcuts (.key), Process
   await expect(page.locator('.q-grid > .q-card').first()).toBeVisible();
   await expect(page.locator('.w-shortcuts .key').first()).toBeVisible();
   await expect(page.locator('.w-processes .proc').first()).toBeVisible();
+  await expect(page.locator('.w.w-note.bare').first()).toBeVisible();
 
-  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(5);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(6);
 
   const styles = await page.evaluate(() => {
     const q = document.querySelector('.q-grid > .q-card');
     const p = document.querySelector('.w-processes .proc');
+    const n = document.querySelector('.w.w-note.bare');
     const g = document.querySelector('[data-widget-surface="glass"]');
     const f = document.querySelector('[data-widget-surface="flat"]');
     return {
@@ -395,6 +398,7 @@ test('unified Liquid Glass covers AI Quotas (.q-card), Shortcuts (.key), Process
       qShadow: getComputedStyle(q).boxShadow,
       pBg: getComputedStyle(p).backgroundColor,
       pShadow: getComputedStyle(p).boxShadow,
+      nShadow: getComputedStyle(n).boxShadow,
       gBg: getComputedStyle(g).backgroundColor,
       gBeforeDisplay: getComputedStyle(g, '::before').display,
       fBg: getComputedStyle(f).backgroundColor,
@@ -404,9 +408,73 @@ test('unified Liquid Glass covers AI Quotas (.q-card), Shortcuts (.key), Process
   expect(styles.qShadow).toContain('inset');
   expect(styles.pBg).toBe('rgba(0, 0, 0, 0)');
   expect(styles.pShadow).toContain('inset');
+  expect(styles.nShadow).toContain('inset');
   expect(styles.gBg).toBe('rgba(0, 0, 0, 0)');
   expect(styles.gBeforeDisplay).toBe('none');
   expect(styles.fBg).not.toBe('rgba(0, 0, 0, 0)');
+  expect(errors).toEqual([]);
+});
+
+test('multi-page jump (0 -> 4 -> 0) rebuilds cache for visible page immediately and hidden startup recovers on visibilitychange', async ({ page }) => {
+  const errors = collectErrors(page);
+  const sixPages = Array.from({ length: 6 }, (_, i) => ({
+    id: `p${i}`,
+    title: `Page ${i + 1}`,
+    widgets: [
+      { id: `cpu${i}`, type: 'stat', x: 0, y: 0, w: 6, h: 3, options: { metric: 'cpu' } },
+      { id: `ram${i}`, type: 'stat', x: 6, y: 0, w: 6, h: 3, options: { metric: 'ram' } },
+    ],
+  }));
+  await page.goto('/panel/style.css');
+  await page.evaluate((pages) => {
+    localStorage.clear();
+    localStorage.setItem('pb-demo-config', JSON.stringify({
+      night: { enabled: false },
+      display: { idleReturnSec: 0, theme: 'liquid-glass', artTint: false },
+      pages,
+    }));
+  }, sixPages);
+  await page.goto('/panel/');
+  await expect(page.locator('#pager > #lgGl')).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+
+  // Jump 0 -> 4, wait for cache to settle near page 4 (pages 2..5), then jump straight back to 0
+  await page.evaluate(() => {
+    const p = document.getElementById('pager');
+    p.scrollLeft = 4 * p.clientWidth;
+  });
+  await page.waitForTimeout(260);
+  await page.evaluate(() => {
+    const p = document.getElementById('pager');
+    p.scrollLeft = 0;
+  });
+  // Before the 170ms scroll-settle timer fires, renderFrame must rebuild so page 0 already has quads
+  await page.waitForTimeout(60);
+  const afterJump = await page.evaluate(() => ({
+    mode: window.__pbLiquidGlass.mode,
+    cardCount: window.__pbLiquidGlass.cardCount,
+  }));
+  expect(afterJump.mode).toBe('webgl');
+  expect(afterJump.cardCount).toBeGreaterThanOrEqual(2);
+
+  // Verify hidden startup -> visibility restoration calls sync() and renders cleanly
+  await page.addInitScript(() => {
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    window.__setHidden = (v) => {
+      hidden = v;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
+  await page.goto('/panel/');
+  await page.waitForTimeout(200);
+  const whileHidden = await page.evaluate(() => window.__pbLiquidGlass);
+  expect(whileHidden.mode).toBe('webgl');
+  expect(whileHidden.rafActive).toBe(false);
+
+  await page.evaluate(() => window.__setHidden(false));
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
 

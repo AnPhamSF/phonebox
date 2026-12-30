@@ -39,8 +39,8 @@ html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no
   display: none;
 }
 
-/* Notes (.w-note): keep custom sticky-note hue as a translucent wash over live WebGL refraction */
-html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no-shadows) .page.lg-lens-on .w.card.w-note:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]) {
+/* Notes (.w-note, both default .bare and .card): keep custom sticky-note hue as a translucent wash over live WebGL refraction */
+html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no-shadows) .page.lg-lens-on .w.w-note:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]):not(.bare-html) {
   background: transparent;
   background: linear-gradient(160deg, color-mix(in srgb, var(--n) 24%, transparent), color-mix(in srgb, var(--n) 8%, transparent));
   border-color: rgba(255, 255, 255, .28);
