@@ -85,7 +85,7 @@ async function cardContrast(page, card, vars = ['--text', '--muted', '--dim']) {
   }, { b64: shot.toString('base64'), vars });
 }
 
-test('Tier 1 WebGL activates, renders living glass cards, responds to scroll and pointer, and pauses rAF in Night mode', async ({ page }) => {
+test('Tier 1 WebGL activates, parks rAF at idle (0% idle GPU), wakes on scroll/pointer, and pauses in Night mode', async ({ page }) => {
   const errors = collectErrors(page);
   await show(page);
 
@@ -94,54 +94,54 @@ test('Tier 1 WebGL activates, renders living glass cards, responds to scroll and
   await expect(page.locator('#pager > .page').first()).toHaveClass(/lg-lens-on/);
   await expect(page.locator('.lg-lens')).toHaveCount(0);
 
-  // Confirm live WebGL state and non-empty card count
-  const initial = await page.evaluate(() => ({
+  // Confirm live WebGL renders initial settled frame then parks rAF cleanly to 0% idle GPU/CPU usage
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
+  const settled = await page.evaluate(() => ({
     mode: window.__pbLiquidGlass.mode,
     cardCount: window.__pbLiquidGlass.cardCount,
     activeFrames: window.__pbLiquidGlass.activeFrames,
   }));
-  expect(initial.mode).toBe('webgl');
-  expect(initial.cardCount).toBeGreaterThanOrEqual(4);
-  expect(initial.activeFrames).toBeGreaterThan(0);
-
-  // Living throttled liquid shimmer advances smoothly while visible (never rigid/frozen)
+  expect(settled.mode).toBe('webgl');
+  expect(settled.cardCount).toBeGreaterThanOrEqual(4);
   await page.waitForTimeout(300);
-  const livingFrames = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
-  expect(livingFrames).toBeGreaterThan(initial.activeFrames);
-
-  // Night mode immediately pauses rAF to 0% GPU/CPU usage and resumes when exited
-  await page.evaluate(() => document.body.classList.add('night'));
-  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
-  const nightFrames = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
-  await page.waitForTimeout(300);
-  expect(await page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBe(nightFrames);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBe(settled.activeFrames);
   expect(await page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
 
-  await page.evaluate(() => document.body.classList.remove('night'));
-  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(nightFrames);
-
-  // Scroll + press-and-hold touch liquid bulge work cleanly with zero errors
+  // Scroll wakes rAF for live refraction and parks cleanly once settled
   await page.evaluate(() => {
     const p = document.getElementById('pager');
     p.style.scrollSnapType = 'none';
     p.scrollLeft = Math.round(p.clientWidth * 0.35);
     p.dispatchEvent(new Event('scroll'));
   });
-  await page.waitForTimeout(160);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(settled.activeFrames);
   await page.evaluate(() => {
     const p = document.getElementById('pager');
     p.scrollLeft = 0;
     p.style.scrollSnapType = '';
     p.dispatchEvent(new Event('scroll'));
   });
-  await page.waitForTimeout(200);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
+
+  // Press-and-hold touch liquid bulge wakes rAF, Night mode pauses it immediately, and release parks cleanly
   const beforeTouch = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
   const card = page.locator('.w-weather').first();
   const box = await card.boundingBox();
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
   await page.mouse.down();
   await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(beforeTouch);
+
+  await page.evaluate(() => document.body.classList.add('night'));
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
+  const nightFrames = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
+  await page.waitForTimeout(250);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBe(nightFrames);
+
   await page.mouse.up();
+  await page.evaluate(() => document.body.classList.remove('night'));
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(nightFrames);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
 
   // Cards leave fill/outer shadow to WebGL and keep only a crisp native-DPI vector rim (inset-only shadow, no outer drop shadow)
   const cardStyle = await page.locator('.w-stat').first().evaluate((el) => ({
@@ -209,10 +209,11 @@ test('zero-copy #pager > #lgGl stays compositor-locked with 0px scroll separatio
   expect(errors).toEqual([]);
 });
 
-test('unrelated DOM mutations do not disrupt throttled cadence or throw errors', async ({ page }) => {
+test('unrelated DOM mutations do not wake parked rAF or throw errors', async ({ page }) => {
   const errors = collectErrors(page);
   await show(page);
   await expect(page.locator('#lgGl')).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
 
   const before = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
   await page.evaluate(() => {
@@ -227,9 +228,8 @@ test('unrelated DOM mutations do not disrupt throttled cadence or throw errors',
     document.body.classList.remove('unrelated-toast-flag');
   });
   await page.waitForTimeout(300);
-  const delta = (await page.evaluate(() => window.__pbLiquidGlass.activeFrames)) - before;
-  // Normal throttled ~20-30fps living cadence over 300ms stays bounded (no mutation-driven rebuild storm)
-  expect(delta).toBeLessThan(18);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBe(before);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
   expect(errors).toEqual([]);
 });
 
@@ -531,7 +531,7 @@ test('multi-page jump (0 -> 4 -> 0) rebuilds cache for visible page immediately 
     pages.forEach((p, idx) => { p.style.order = String((idx + 2) % pages.length); });
   });
   // Reordering with scrollSnapType/overflowAnchor off and no pending .later mutations keeps scrollLeft === 0 ->
-  // ONLY offset-drift detection triggers a fresh VBO upload aligned to p4's 4 cards (incl. bottom row y=3)
+  // pageWatch style observation + offset-drift detection trigger a fresh VBO upload aligned to p4's 4 cards (incl. y=3)
   await expect.poll(() => page.evaluate(() => window.__lgQuadUploads)).toBeGreaterThan(uploadsBeforeRing);
   await expect.poll(() => pageAligned(4, 4)).toBe(true);
   expect(await page.evaluate(() => document.getElementById('pager').scrollLeft)).toBe(0);

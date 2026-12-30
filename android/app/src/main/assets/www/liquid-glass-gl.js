@@ -10,7 +10,8 @@
 //   - Live refraction across ALL backdrop modes: default upstream aurora, wallpaper, AND Vivid/Immersive album-tint!
 //   - PowerVR TBDR fast-clear + visible-viewport gl.SCISSOR_TEST + pre-blended u_coreTex (1 interior fetch).
 //   - Adaptive DPR (<= 0.75 lowEnd paired with native-DPI CSS vector borders -> zero jaggies at 31% fewer pixels),
-//     unthrottled rAF-synced active swipe/touch/tilt, smooth cool living shimmer, strictly paused when hidden/night.
+//     strictly demand-driven rAF (0% idle GPU/CPU; wakes only on swipe/touch/tilt/backdrop/layout and parks cleanly
+//     once settled, and cancels immediately when hidden or in Night mode).
 // Chromium 80+ compatible.
 
 const MAX_LIGHT = 0.088; // keeps card interior WCAG >= 4.5:1 for --dim (#cbd6e8) even over pure white wallpapers
@@ -550,7 +551,6 @@ export function createLiquidGlassGL(opts) {
 
   let settleTimer = 0;
   let scrollingNow = false;
-  let lastDrawnAt = 0;
   const startEpoch = performance.now();
 
   // Interactive touch specular bloom & liquid bulge state (spring-eased)
@@ -1047,14 +1047,6 @@ export function createLiquidGlassGL(opts) {
     const fading = pager.classList.contains('fade');
     if (canvas.classList.contains('fade') !== fading) canvas.classList.toggle('fade', fading);
 
-    const interactive = anchorMoved || scrollingNow || touchDown || touchStrength > 0.004 || now < activeUntil;
-    // Unthrottled native rAF pacing during swipe/touch/tilt (zero double-quantized stepping on 30-60Hz!),
-    // smooth cool living ambient shimmer at rest (~20fps lowEnd / ~30fps flagship).
-    const minIntervalMs = interactive ? 0 : (gpu.lowEnd ? 50 : 33);
-    if (minIntervalMs > 0 && lastDrawnAt > 0 && now - lastDrawnAt < minIntervalMs) {
-      return true;
-    }
-
     const frameStart = performance.now();
 
     const targetStrength = touchDown ? 1.0 : 0.0;
@@ -1066,7 +1058,8 @@ export function createLiquidGlassGL(opts) {
 
     const dlx = targetLightX - lightX;
     const dly = targetLightY - lightY;
-    if (dlx * dlx + dly * dly > 0.00004) {
+    const lightMoving = dlx * dlx + dly * dly > 0.00004;
+    if (lightMoving) {
       lightX += dlx * 0.18;
       lightY += dly * 0.18;
       const len = Math.hypot(lightX, lightY) || 1;
@@ -1139,9 +1132,8 @@ export function createLiquidGlassGL(opts) {
       }
     }
 
-    // Smart FPS / Frame-Time Watchdog (tolerates Unisoc game_30fps & living ambient throttling)
+    // Smart FPS / Frame-Time Watchdog (steps down to Tier 2 static Canvas on sustained slow frames)
     activeFrames++;
-    lastDrawnAt = now;
     const workMs = performance.now() - frameStart;
     if (lastFrameAt > 0) {
       const dt = now - lastFrameAt;
@@ -1150,7 +1142,7 @@ export function createLiquidGlassGL(opts) {
         measuredFps = measuredFps * 0.8 + instFps * 0.2;
         if (warmupFrames < 8) {
           warmupFrames++;
-        } else if (workMs > 45 || (minIntervalMs === 0 && dt > 85)) {
+        } else if (workMs > 45 || dt > 85) {
           slowStreak++;
           if (slowStreak >= 20) {
             triggerFallback('slow-fps');
@@ -1163,7 +1155,10 @@ export function createLiquidGlassGL(opts) {
     }
     lastFrameAt = now;
 
-    return pageCache.length > 0 && !isPaused();
+    // Demand-driven rAF: keep running ONLY while swipe, touch spring, tilt easing, or settle window is active.
+    // Once settled, park rAF cleanly (0% idle GPU/CPU/battery drain on always-on phones & old WebViews).
+    const needsMore = scrollingNow || touchDown || touchStrength > 0.002 || lightMoving || now < activeUntil;
+    return pageCache.length > 0 && needsMore && !isPaused();
   }
 
   function tick(now) {
@@ -1255,7 +1250,6 @@ export function createLiquidGlassGL(opts) {
       lastFrameAt = 0;
     } else if (!destroyed) {
       sync();
-      if (sharpTex && fboB && pageCache.length > 0) wake(0);
     }
   }
 
@@ -1281,7 +1275,7 @@ export function createLiquidGlassGL(opts) {
     const ok = updateBackdrop();
     if (destroyed) return;
     rebuildLayoutCache();
-    if (ok && pageCache.length > 0) wake(0);
+    if (ok) wake(0);
   }
 
   function dispose() {
