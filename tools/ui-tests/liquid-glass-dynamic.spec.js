@@ -1,0 +1,445 @@
+// Dynamic Liquid Glass (Tier 1 WebGL1 living 4-edge optics + Tier 2 Canvas / Tier 3 CSS fallbacks)
+const { test, expect } = require('@playwright/test');
+
+const CARDS = [
+  { id: 'clock', type: 'clock', x: 0, y: 0, w: 4, h: 3 },
+  { id: 'cpu', type: 'stat', x: 4, y: 0, w: 4, h: 3, options: { metric: 'cpu' } },
+  { id: 'gauge', type: 'gauge', x: 8, y: 0, w: 4, h: 3, options: { metric: 'gpu' } },
+  { id: 'weather', type: 'weather', x: 0, y: 3, w: 8, h: 3 },
+  { id: 'ram', type: 'stat', x: 8, y: 3, w: 4, h: 3, options: { metric: 'ram' } },
+];
+
+function collectErrors(page) {
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+  });
+  return errors;
+}
+
+async function show(page, display = {}, widgets = CARDS, wallpaperRev) {
+  await page.goto('/panel/style.css');
+  await page.evaluate(({ display, widgets, wallpaperRev }) => {
+    localStorage.clear();
+    localStorage.setItem('pb-demo-config', JSON.stringify({
+      night: { enabled: false },
+      display: { idleReturnSec: 0, theme: 'liquid-glass', artTint: false, ...display },
+      pages: ['one', 'two', 'three'].map((id) => ({
+        id,
+        title: id,
+        widgets: widgets.map((w) => ({ ...w, id: id + '-' + w.id })),
+      })),
+      ...(wallpaperRev ? { wallpaperRev } : {}),
+    }));
+  }, { display, widgets, wallpaperRev });
+  await page.goto('/panel/');
+  await expect(page.locator('.w').first()).toBeVisible();
+}
+
+async function cardContrast(page, card, vars = ['--text', '--muted', '--dim']) {
+  await page.addStyleTag({ content: '.w * { visibility: hidden !important; } *, *::before, *::after { transition: none !important; }' });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const box = await card.boundingBox();
+  const clip = {
+    x: Math.round(box.x + 8),
+    y: Math.round(box.y + 8),
+    width: Math.max(8, Math.round(box.width - 16)),
+    height: Math.max(8, Math.round(box.height - 16)),
+  };
+  const shot = await page.screenshot({ clip });
+  return page.evaluate(async ({ b64, vars }) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + b64;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    let bright = 0;
+    for (let i = 0; i < d.length; i += 4) bright = Math.max(bright, lum(d[i], d[i + 1], d[i + 2]));
+    const out = {};
+    for (const v of vars) {
+      const probe = document.createElement('span');
+      probe.style.color = `var(${v})`;
+      document.body.appendChild(probe);
+      const [cr, cg, cb] = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number);
+      probe.remove();
+      const text = lum(cr, cg, cb);
+      out[v] = (Math.max(text, bright) + 0.05) / (Math.min(text, bright) + 0.05);
+    }
+    return out;
+  }, { b64: shot.toString('base64'), vars });
+}
+
+test('Tier 1 WebGL activates, renders living glass cards, responds to scroll and pointer, and pauses rAF in Night mode', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+  await expect(page.locator('body')).toHaveClass(/lg-gl-on/);
+  await expect(page.locator('#pager > .page').first()).toHaveClass(/lg-lens-on/);
+  await expect(page.locator('.lg-lens')).toHaveCount(0);
+
+  // Confirm live WebGL state and non-empty card count
+  const initial = await page.evaluate(() => ({
+    mode: window.__pbLiquidGlass.mode,
+    cardCount: window.__pbLiquidGlass.cardCount,
+    activeFrames: window.__pbLiquidGlass.activeFrames,
+  }));
+  expect(initial.mode).toBe('webgl');
+  expect(initial.cardCount).toBeGreaterThanOrEqual(4);
+  expect(initial.activeFrames).toBeGreaterThan(0);
+
+  // Living throttled liquid shimmer advances smoothly while visible (never rigid/frozen)
+  await page.waitForTimeout(300);
+  const livingFrames = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
+  expect(livingFrames).toBeGreaterThan(initial.activeFrames);
+
+  // Night mode immediately pauses rAF to 0% GPU/CPU usage and resumes when exited
+  await page.evaluate(() => document.body.classList.add('night'));
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
+  const nightFrames = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBe(nightFrames);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.rafActive)).toBe(false);
+
+  await page.evaluate(() => document.body.classList.remove('night'));
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(nightFrames);
+
+  // Scroll + press-and-hold touch liquid bulge work cleanly with zero errors
+  await page.evaluate(() => {
+    const p = document.getElementById('pager');
+    p.style.scrollSnapType = 'none';
+    p.scrollLeft = Math.round(p.clientWidth * 0.35);
+    p.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForTimeout(160);
+  await page.evaluate(() => {
+    const p = document.getElementById('pager');
+    p.scrollLeft = 0;
+    p.style.scrollSnapType = '';
+    p.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForTimeout(200);
+  const beforeTouch = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
+  const card = page.locator('.w-weather').first();
+  const box = await card.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.activeFrames)).toBeGreaterThan(beforeTouch);
+  await page.mouse.up();
+
+  // Cards leave fill/outer shadow to WebGL and keep only a crisp native-DPI vector rim (inset-only shadow, no outer drop shadow)
+  const cardStyle = await page.locator('.w-stat').first().evaluate((el) => ({
+    bg: getComputedStyle(el).backgroundColor,
+    shadow: getComputedStyle(el).boxShadow,
+    border: getComputedStyle(el).borderTopColor,
+  }));
+  expect(cardStyle.bg).toBe('rgba(0, 0, 0, 0)');
+  expect(cardStyle.shadow.split(/,(?![^(]*\))/).every((part) => part.includes('inset'))).toBe(true);
+  expect(cardStyle.border).not.toBe('rgba(0, 0, 0, 0)');
+  expect(errors).toEqual([]);
+});
+
+test('zero-copy #pager > #lgGl stays compositor-locked with 0px scroll separation, no mid-swipe resize, and clean fallback', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+  await expect(page.locator('#pager > #lgGl')).toHaveCount(1);
+  await expect(page.locator('.lg-gl-stamp')).toHaveCount(0);
+
+  const info = await page.evaluate(() => {
+    const p = document.getElementById('pager');
+    const c = document.getElementById('lgGl');
+    const pages = [...p.children].filter((el) => el.classList.contains('page') && !el.classList.contains('sub-page'));
+    return {
+      compositorLocked: window.__pbLiquidGlass.compositorLocked,
+      stampCount: window.__pbLiquidGlass.stampCount,
+      isLastChild: p.lastElementChild === c,
+      scrollWidth: p.scrollWidth,
+      expectedWidth: pages.length * p.clientWidth,
+      bufW: c.width,
+      bufH: c.height,
+    };
+  });
+  expect(info.compositorLocked).toBe(true);
+  expect(info.stampCount).toBe(0);
+  expect(info.isLastChild).toBe(true);
+  expect(info.scrollWidth).toBe(info.expectedWidth);
+
+  // Mid-swipe: #lgGl moves natively with #pager's content (0.00px separation from Page 1) with ZERO buffer reallocation
+  const mid = await page.evaluate(async () => {
+    const p = document.getElementById('pager');
+    const c = document.getElementById('lgGl');
+    const pg0 = p.querySelector(':scope > .page');
+    p.style.scrollSnapType = 'none';
+    p.scrollLeft = Math.round(p.clientWidth * 0.35);
+    p.dispatchEvent(new Event('scroll'));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const cr = c.getBoundingClientRect();
+    const pr = pg0.getBoundingClientRect();
+    return {
+      sep: Math.hypot(cr.left - pr.left, cr.top - pr.top),
+      bufW: c.width,
+      bufH: c.height,
+    };
+  });
+  expect(mid.sep).toBeLessThan(0.5);
+  expect(mid.bufW).toBe(info.bufW);
+  expect(mid.bufH).toBe(info.bufH);
+
+  // Tier 3 safe-gfx disposes #lgGl cleanly and restores it inside #pager when turned off
+  await page.evaluate(() => document.documentElement.classList.add('safe-gfx'));
+  await expect(page.locator('#lgGl')).toHaveCount(0);
+  await page.evaluate(() => document.documentElement.classList.remove('safe-gfx'));
+  await expect(page.locator('#pager > #lgGl')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test('unrelated DOM mutations do not disrupt throttled cadence or throw errors', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+
+  const before = await page.evaluate(() => window.__pbLiquidGlass.activeFrames);
+  await page.evaluate(() => {
+    for (let i = 0; i < 10; i++) {
+      document.body.classList.toggle('unrelated-toast-flag');
+      document.documentElement.style.setProperty('--unrelated-widget-var', String(i));
+      const div = document.createElement('div');
+      div.className = 'unrelated-node';
+      document.body.appendChild(div);
+      div.remove();
+    }
+    document.body.classList.remove('unrelated-toast-flag');
+  });
+  await page.waitForTimeout(300);
+  const delta = (await page.evaluate(() => window.__pbLiquidGlass.activeFrames)) - before;
+  // Normal throttled ~20-30fps living cadence over 300ms stays bounded (no mutation-driven rebuild storm)
+  expect(delta).toBeLessThan(18);
+  expect(errors).toEqual([]);
+});
+
+test('webglcontextlost cleanly falls back to Tier 2 Canvas without blank cards or errors', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+
+  await page.evaluate(() => {
+    const c = document.getElementById('lgGl');
+    c.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+  });
+
+  await expect(page.locator('#lgGl')).toHaveCount(0);
+  await expect(page.locator('.lg-lens').first()).toBeVisible();
+  const state = await page.evaluate(() => ({
+    mode: window.__pbLiquidGlass.mode,
+    reason: window.__pbLiquidGlass.fallbackReason,
+    lgGlOn: document.body.classList.contains('lg-gl-on'),
+  }));
+  expect(state).toEqual({ mode: 'canvas', reason: 'context-lost', lgGlOn: false });
+  expect(errors).toEqual([]);
+});
+
+test('missing WebGL cleanly falls back to Tier 2 Canvas on boot without errors', async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.addInitScript(() => {
+    const orig = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+      if (type === 'webgl' || type === 'experimental-webgl') return null;
+      return orig.call(this, type, ...rest);
+    };
+  });
+  await show(page);
+
+  await expect(page.locator('#lgGl')).toHaveCount(0);
+  await expect(page.locator('.lg-lens').first()).toBeVisible();
+  const state = await page.evaluate(() => ({
+    mode: window.__pbLiquidGlass.mode,
+    reason: window.__pbLiquidGlass.fallbackReason,
+  }));
+  expect(state).toEqual({ mode: 'canvas', reason: 'no-webgl' });
+  expect(errors).toEqual([]);
+});
+
+test('forceFallback and restoreWebGL transition cleanly between Tier 1 WebGL and Tier 2 Canvas', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+
+  await page.evaluate(() => window.__pbLiquidGlass.forceFallback('slow-fps-test'));
+  await expect(page.locator('#lgGl')).toHaveCount(0);
+  await expect(page.locator('.lg-lens').first()).toBeVisible();
+  expect(await page.evaluate(() => window.__pbLiquidGlass.mode)).toBe('canvas');
+  expect(await page.evaluate(() => window.__pbLiquidGlass.fallbackReason)).toBe('slow-fps-test');
+
+  await page.evaluate(() => window.__pbLiquidGlass.restoreWebGL());
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+  await expect(page.locator('.lg-lens')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.mode)).toBe('webgl');
+  expect(errors).toEqual([]);
+});
+
+test('prefers-reduced-motion steps down to Tier 2 Canvas and restores cleanly', async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await show(page);
+  await expect(page.locator('#lgGl')).toHaveCount(0);
+  await expect(page.locator('.lg-lens').first()).toBeVisible();
+  expect(await page.evaluate(() => window.__pbLiquidGlass.mode)).toBe('canvas');
+  expect(await page.evaluate(() => window.__pbLiquidGlass.fallbackReason)).toBe('reduced-motion');
+  expect(errors).toEqual([]);
+});
+
+test('Tier 3 CSS fallbacks (safe-gfx, e-ink, no-shadows, reduced-transparency) dispose WebGL and keep cards visible', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+
+  for (const [sel, cls] of [['html', 'safe-gfx'], ['body', 'e-ink'], ['body', 'no-shadows']]) {
+    await expect(page.locator('#lgGl')).toHaveCount(1);
+    await page.locator(sel).evaluate((el, c) => el.classList.add(c), cls);
+    await expect(page.locator('#lgGl'), cls).toHaveCount(0);
+    await expect(page.locator('.lg-lens'), cls).toHaveCount(0);
+    expect(await page.evaluate(() => window.__pbLiquidGlass.mode), cls).toBe('css');
+    const bg = await page.locator('.w-stat').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg, cls).not.toBe('rgba(0, 0, 0, 0)');
+    await page.locator(sel).evaluate((el, c) => el.classList.remove(c), cls);
+  }
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+
+  // Reduced transparency also drops WebGL cleanly
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
+  await expect(page.locator('#lgGl')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.mode)).toBe('css');
+  expect(errors).toEqual([]);
+});
+
+test('Vivid and Immersive album-tint modes keep Tier 1 WebGL active with album-tint refraction and WCAG >= 4.5:1 contrast', async ({ page }) => {
+  const errors = collectErrors(page);
+  for (const level of ['vivid', 'immersive']) {
+    await show(page, { artTint: level });
+    await expect(page.locator('#lgGl')).toHaveCount(1);
+
+    await page.evaluate(async () => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 48;
+      const g = c.getContext('2d');
+      g.fillStyle = '#ff4fa3'; g.fillRect(0, 0, 24, 48);
+      g.fillStyle = '#ffd60a'; g.fillRect(24, 0, 24, 48);
+      const img = new Image();
+      img.src = c.toDataURL();
+      await img.decode();
+      const { setArtColor, averageColor } = await import('/panel/main.js');
+      setArtColor(averageColor(img), img);
+    });
+
+    await expect(page.locator('body')).toHaveClass(/album-tint-on/);
+    await expect(page.locator('#lgScene')).toHaveCount(0);
+    await expect(page.locator('#lgGl')).toHaveCount(1);
+    await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.backdropKind)).toBe('album-tint');
+    expect(await page.evaluate(() => window.__pbLiquidGlass.mode), level).toBe('webgl');
+
+    const ratios = await cardContrast(page, page.locator('.w-weather').first());
+    expect(ratios['--text'], `${level} --text`).toBeGreaterThanOrEqual(4.5);
+    expect(ratios['--muted'], `${level} --muted`).toBeGreaterThanOrEqual(4.5);
+    expect(ratios['--dim'], `${level} --dim`).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('unified Liquid Glass covers AI Quotas (.q-card), Shortcuts (.key), Processes (.proc), and glass surface while preserving flat/borderless', async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto('/panel/style.css');
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('pb-demo-config', JSON.stringify({
+      night: { enabled: false },
+      shortcuts: [
+        { id: 'lamp', label: 'Lamp', icon: '💡', color: '#e11d48' },
+        { id: 'build', label: 'Build', icon: '🔨', color: '#3898ff' },
+      ],
+      display: { idleReturnSec: 0, theme: 'liquid-glass', artTint: false },
+      pages: [{
+        id: 'unified',
+        title: 'Unified',
+        widgets: [
+          { id: 'cpu', type: 'stat', x: 0, y: 0, w: 4, h: 3, options: { metric: 'cpu' }, appearance: { style: 'glass' } },
+          { id: 'flat', type: 'stat', x: 4, y: 0, w: 4, h: 3, options: { metric: 'ram' }, appearance: { style: 'flat' } },
+          { id: 'keys', type: 'shortcuts', x: 8, y: 0, w: 4, h: 3 },
+          { id: 'quotas', type: 'quotas', x: 0, y: 3, w: 6, h: 3 },
+          { id: 'procs', type: 'processes', x: 6, y: 3, w: 6, h: 3 },
+        ],
+      }],
+    }));
+  });
+  await page.goto('/panel/');
+  await expect(page.locator('#pager > #lgGl')).toHaveCount(1);
+  await expect(page.locator('.q-grid > .q-card').first()).toBeVisible();
+  await expect(page.locator('.w-shortcuts .key').first()).toBeVisible();
+  await expect(page.locator('.w-processes .proc').first()).toBeVisible();
+
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(5);
+
+  const styles = await page.evaluate(() => {
+    const q = document.querySelector('.q-grid > .q-card');
+    const p = document.querySelector('.w-processes .proc');
+    const g = document.querySelector('[data-widget-surface="glass"]');
+    const f = document.querySelector('[data-widget-surface="flat"]');
+    return {
+      qBg: getComputedStyle(q).backgroundColor,
+      qShadow: getComputedStyle(q).boxShadow,
+      pBg: getComputedStyle(p).backgroundColor,
+      pShadow: getComputedStyle(p).boxShadow,
+      gBg: getComputedStyle(g).backgroundColor,
+      gBeforeDisplay: getComputedStyle(g, '::before').display,
+      fBg: getComputedStyle(f).backgroundColor,
+    };
+  });
+  expect(styles.qBg).toBe('rgba(0, 0, 0, 0)');
+  expect(styles.qShadow).toContain('inset');
+  expect(styles.pBg).toBe('rgba(0, 0, 0, 0)');
+  expect(styles.pShadow).toContain('inset');
+  expect(styles.gBg).toBe('rgba(0, 0, 0, 0)');
+  expect(styles.gBeforeDisplay).toBe('none');
+  expect(styles.fBg).not.toBe('rgba(0, 0, 0, 0)');
+  expect(errors).toEqual([]);
+});
+
+test('WebGL cards preserve WCAG >= 4.5:1 text contrast over aurora and over a pure white wallpaper', async ({ page }) => {
+  const errors = collectErrors(page);
+  await show(page);
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+  await page.waitForTimeout(200);
+
+  const auroraRatios = await cardContrast(page, page.locator('.w-weather').first());
+  expect(auroraRatios['--text']).toBeGreaterThanOrEqual(4.5);
+  expect(auroraRatios['--muted']).toBeGreaterThanOrEqual(4.5);
+  expect(auroraRatios['--dim']).toBeGreaterThanOrEqual(4.5);
+
+  // Pure white wallpaper with dim=0 -> adaptive tint + shader luminance ceiling keeps --dim >= 4.5:1
+  await page.goto('/panel/style.css');
+  const whitePng = Buffer.from(await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 64, 64);
+    return c.toDataURL('image/png').split(',')[1];
+  }), 'base64');
+  await page.route('**/agent/api/wallpaper*', (route) => route.fulfill({ body: whitePng, contentType: 'image/png' }));
+  await show(page, { wallpaper: { dim: 0, blur: 0 } }, CARDS, 'white1');
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+  await page.waitForTimeout(200);
+
+  const whiteRatios = await cardContrast(page, page.locator('.w-weather').first());
+  expect(whiteRatios['--text']).toBeGreaterThanOrEqual(4.5);
+  expect(whiteRatios['--muted']).toBeGreaterThanOrEqual(4.5);
+  expect(whiteRatios['--dim']).toBeGreaterThanOrEqual(4.5);
+  expect(errors).toEqual([]);
+});
