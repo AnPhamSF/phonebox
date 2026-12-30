@@ -44,7 +44,7 @@ html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no
 html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no-shadows) .page.lg-lens-on .w.w-note:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]):not(.bare-html) {
   background: rgba(11, 16, 30, calc((1 - var(--tile-fill, 1) * var(--tile-fill, 1) * var(--tile-fill, 1)) * .86));
   background:
-    linear-gradient(160deg, color-mix(in srgb, var(--n) 24%, transparent), color-mix(in srgb, var(--n) 8%, transparent)),
+    linear-gradient(160deg, color-mix(in srgb, var(--n) 18%, transparent), color-mix(in srgb, var(--n) 6%, transparent)),
     rgba(11, 16, 30, calc((1 - var(--tile-fill, 1) * var(--tile-fill, 1) * var(--tile-fill, 1)) * .86));
   border-color: rgba(255, 255, 255, .28);
   border-color: color-mix(in srgb, var(--n) 42%, rgba(255, 255, 255, .28));

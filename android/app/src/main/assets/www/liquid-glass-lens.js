@@ -640,7 +640,7 @@ function watch() {
   for (const page of pager.children) {
     if (!page.classList.contains('page') || page.lgWatched) continue;
     page.lgWatched = true;
-    pageWatch.observe(page, { attributes: true, attributeFilter: ['class'] });
+    pageWatch.observe(page, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
   }
 }
 
@@ -661,7 +661,8 @@ export function setLiquidGlassLens(on) {
             const touched = [...m.addedNodes, ...m.removedNodes];
             return touched.some((n) => n.id !== 'lgGl');
           }
-          return m.target === pager || m.target.classList.contains('sub-page') || m.target.classList.contains('later');
+          const hadLater = (m.oldValue || '').split(/\s+/).includes('later');
+          return m.target === pager || m.target.classList.contains('sub-page') || m.target.classList.contains('later') || hadLater;
         });
         if (relevant) plan();
         return;

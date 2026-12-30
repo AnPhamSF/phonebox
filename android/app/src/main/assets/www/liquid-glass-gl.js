@@ -1006,7 +1006,7 @@ export function createLiquidGlassGL(opts) {
     return true;
   }
 
-  function hasMissingVisiblePage(scrollX, scrollY, subOpen) {
+  function hasStaleOrMissingPage(scrollX, scrollY, subOpen) {
     for (const page of pager.children) {
       if (!page.classList.contains('page')) continue;
       if (page.classList.contains('later') || page.querySelector(':scope > .page-bg')) continue;
@@ -1017,7 +1017,16 @@ export function createLiquidGlassGL(opts) {
         const x0 = page.offsetLeft, y0 = page.offsetTop;
         if (x0 + pageW <= scrollX + 1 || x0 >= scrollX + viewW - 1 || y0 + pageH <= scrollY + 1 || y0 >= scrollY + viewH - 1) continue;
       }
-      if (!pageCache.some((pg) => pg.page === page)) return true;
+      const cached = pageCache.find((pg) => pg.page === page);
+      if (!cached || (!isSub && (cached.offsetLeft !== page.offsetLeft || cached.offsetTop !== page.offsetTop))) return true;
+    }
+    return false;
+  }
+
+  function hasRingOffsetDrift() {
+    for (let i = 0; i < pageCache.length; i++) {
+      const pg = pageCache[i];
+      if (!pg.isSub && (pg.offsetLeft !== pg.page.offsetLeft || pg.offsetTop !== pg.page.offsetTop)) return true;
     }
     return false;
   }
@@ -1031,7 +1040,7 @@ export function createLiquidGlassGL(opts) {
     const subOpen = pager.classList.contains('sub-open');
 
     const anchorMoved = updateAnchorPosition(scrollX, scrollY, subOpen);
-    if ((anchorMoved || scrollingNow) && hasMissingVisiblePage(scrollX, scrollY, subOpen)) {
+    if (hasRingOffsetDrift() || ((anchorMoved || scrollingNow) && hasStaleOrMissingPage(scrollX, scrollY, subOpen))) {
       rebuildLayoutCache();
     }
 
@@ -1255,6 +1264,7 @@ export function createLiquidGlassGL(opts) {
   pager.addEventListener('pointermove', onPointerMove, { passive: true });
   window.addEventListener('pointerup', onPointerUp, { passive: true });
   window.addEventListener('pointercancel', onPointerUp, { passive: true });
+  window.addEventListener('blur', onPointerUp);
   window.addEventListener('deviceorientation', onOrientation, { passive: true });
   document.addEventListener('visibilitychange', onVisibility);
   canvas.addEventListener('webglcontextlost', onContextLost, false);
@@ -1284,6 +1294,7 @@ export function createLiquidGlassGL(opts) {
     pager.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerUp);
+    window.removeEventListener('blur', onPointerUp);
     window.removeEventListener('deviceorientation', onOrientation);
     document.removeEventListener('visibilitychange', onVisibility);
     canvas.removeEventListener('webglcontextlost', onContextLost);

@@ -62,12 +62,21 @@ async function cardContrast(page, card, vars = ['--text', '--muted', '--dim']) {
     const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
     let bright = 0;
     for (let i = 0; i < d.length; i += 4) bright = Math.max(bright, lum(d[i], d[i + 1], d[i + 2]));
+    const decodeRgb = (cssColor) => {
+      const fc = document.createElement('canvas');
+      fc.width = 1;
+      fc.height = 1;
+      const fgCtx = fc.getContext('2d');
+      fgCtx.fillStyle = cssColor;
+      fgCtx.fillRect(0, 0, 1, 1);
+      return fgCtx.getImageData(0, 0, 1, 1).data;
+    };
     const out = {};
     for (const v of vars) {
       const probe = document.createElement('span');
       probe.style.color = `var(${v})`;
       document.body.appendChild(probe);
-      const [cr, cg, cb] = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number);
+      const [cr, cg, cb] = decodeRgb(getComputedStyle(probe).color);
       probe.remove();
       const text = lum(cr, cg, cb);
       out[v] = (Math.max(text, bright) + 0.05) / (Math.min(text, bright) + 0.05);
@@ -457,6 +466,29 @@ test('multi-page jump (0 -> 4 -> 0) rebuilds cache for visible page immediately 
   expect(afterJump.mode).toBe('webgl');
   expect(afterJump.cardCount).toBeGreaterThanOrEqual(2);
 
+  // Verify .page.later removal triggers pageWatch replan & ring style.order re-centering keeps WebGL cards rendered
+  await page.evaluate(() => {
+    const first = document.querySelector('#pager > .page');
+    first.classList.add('later');
+  });
+  await expect(page.locator('#pager > .page').first()).not.toHaveClass(/lg-lens-on/);
+  await page.evaluate(() => {
+    const first = document.querySelector('#pager > .page');
+    first.classList.remove('later');
+  });
+  await expect(page.locator('#pager > .page').first()).toHaveClass(/lg-lens-on/);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+
+  await page.evaluate(() => {
+    const pages = [...document.querySelectorAll('#pager > .page')];
+    pages.forEach((p, idx) => { p.style.order = String((idx + 2) % pages.length); });
+  });
+  await page.waitForTimeout(80);
+  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => {
+    document.querySelectorAll('#pager > .page').forEach((p) => { p.style.order = ''; });
+  });
+
   // Verify hidden startup -> visibility restoration calls sync() and renders cleanly
   await page.addInitScript(() => {
     let hidden = true;
@@ -510,10 +542,11 @@ test('WebGL cards preserve WCAG >= 4.5:1 text contrast over aurora and over a pu
   expect(whiteRatios['--muted']).toBeGreaterThanOrEqual(4.5);
   expect(whiteRatios['--dim']).toBeGreaterThanOrEqual(4.5);
 
-  // Default note at 0% and 60% fill over undimmed white wallpaper retains >= 4.5:1 contrast for actual .note-t text
+  // Default note at 0%, 60%, and 100% fill over undimmed white wallpaper retains >= 4.5:1 contrast for actual .note-t text
   const noteCards = [
-    { id: 'sticky0', type: 'note', x: 0, y: 3, w: 6, h: 3, options: { text: 'Zero fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 0 } },
-    { id: 'sticky60', type: 'note', x: 6, y: 3, w: 6, h: 3, options: { text: 'Mid fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 60 } },
+    { id: 'sticky0', type: 'note', x: 0, y: 3, w: 4, h: 3, options: { text: 'Zero fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 0 } },
+    { id: 'sticky60', type: 'note', x: 4, y: 3, w: 4, h: 3, options: { text: 'Mid fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 60 } },
+    { id: 'sticky100', type: 'note', x: 8, y: 3, w: 4, h: 3, options: { text: 'Full fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 100 } },
   ];
   await show(page, { wallpaper: { dim: 0, blur: 0 } }, noteCards, 'whiteNote');
   await expect(page.locator('#lgGl')).toHaveCount(1);
@@ -532,18 +565,20 @@ test('WebGL cards preserve WCAG >= 4.5:1 text contrast over aurora and over a pu
       };
     });
   });
-  expect(noteSpecs).toHaveLength(2);
+  expect(noteSpecs).toHaveLength(3);
   expect(noteSpecs[0].tileFill).toBe('0');
   expect(noteSpecs[0].rgb).toEqual([11, 16, 30]);
   expect(noteSpecs[0].alpha).toBeGreaterThanOrEqual(0.8);
   expect(noteSpecs[1].tileFill).toBe('0.6');
   expect(noteSpecs[1].rgb).toEqual([11, 16, 30]);
   expect(noteSpecs[1].alpha).toBeGreaterThanOrEqual(0.6);
+  expect(noteSpecs[2].tileFill).toBe('1');
+  expect(noteSpecs[2].alpha).toBe(0);
 
   const noteEls = page.locator('#pager > .page').first().locator('.w.w-note.bare');
   await page.addStyleTag({ content: '.w * { visibility: hidden !important; } *, *::before, *::after { transition: none !important; }' });
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     const fg = noteSpecs[i].fg;
     const box = await noteEls.nth(i).boundingBox();
     const shot = await page.screenshot({
