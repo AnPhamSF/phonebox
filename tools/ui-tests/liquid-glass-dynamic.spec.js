@@ -429,11 +429,37 @@ test('multi-page jump (0 -> 4 -> 0) rebuilds cache for visible page immediately 
   const sixPages = Array.from({ length: 6 }, (_, i) => ({
     id: `p${i}`,
     title: `Page ${i + 1}`,
-    widgets: [
+    widgets: i === 4 ? [
+      { id: 'cpu4', type: 'stat', x: 0, y: 0, w: 6, h: 3, options: { metric: 'cpu' } },
+      { id: 'ram4', type: 'stat', x: 6, y: 0, w: 6, h: 3, options: { metric: 'ram' } },
+      { id: 'gpu4', type: 'stat', x: 0, y: 3, w: 6, h: 3, options: { metric: 'gpu' } },
+      { id: 'wx4', type: 'weather', x: 6, y: 3, w: 6, h: 3 },
+    ] : [
       { id: `cpu${i}`, type: 'stat', x: 0, y: 0, w: 6, h: 3, options: { metric: 'cpu' } },
       { id: `ram${i}`, type: 'stat', x: 6, y: 0, w: 6, h: 3, options: { metric: 'ram' } },
     ],
   }));
+  await page.addInitScript(() => {
+    const orig = WebGLRenderingContext.prototype.bufferData;
+    window.__lgQuadUploads = 0;
+    window.__lgLastQuads = [];
+    WebGLRenderingContext.prototype.bufferData = function (target, data, usage) {
+      if (usage === this.DYNAMIC_DRAW && data instanceof Float32Array && data.length >= 60 && data.length % 60 === 0) {
+        window.__lgQuadUploads++;
+        const quads = [];
+        for (let o = 0; o < data.length; o += 60) {
+          quads.push({
+            cx: data[o] - data[o + 2],
+            cy: data[o + 1] - data[o + 3],
+            hx: data[o + 4],
+            hy: data[o + 5],
+          });
+        }
+        window.__lgLastQuads = quads;
+      }
+      return orig.call(this, target, data, usage);
+    };
+  });
   await page.goto('/panel/style.css');
   await page.evaluate((pages) => {
     localStorage.clear();
@@ -443,30 +469,43 @@ test('multi-page jump (0 -> 4 -> 0) rebuilds cache for visible page immediately 
       pages,
     }));
   }, sixPages);
+  const pageAligned = (pageIdx, expectedCards) => page.evaluate(({ pageIdx, expectedCards }) => {
+    const canvas = document.getElementById('lgGl');
+    const cr = canvas.getBoundingClientRect();
+    const pg = document.querySelectorAll('#pager > .page')[pageIdx];
+    const quads = window.__lgLastQuads || [];
+    const cards = [...pg.querySelectorAll('.w.card')].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { cx: r.left - cr.left + r.width * 0.5, cy: r.top - cr.top + r.height * 0.5 };
+    });
+    const maxErr = cards.reduce((worst, card) => {
+      const best = quads.reduce((d, q) => Math.min(d, Math.hypot(q.cx - card.cx, q.cy - card.cy)), Infinity);
+      return Math.max(worst, best);
+    }, 0);
+    return pg.classList.contains('lg-lens-on') && cards.length === expectedCards && maxErr < 2;
+  }, { pageIdx, expectedCards });
+
   await page.goto('/panel/');
   await expect(page.locator('#pager > #lgGl')).toHaveCount(1);
-  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => pageAligned(0, 2)).toBe(true);
 
-  // Jump 0 -> 4, wait for cache to settle near page 4 (pages 2..5), then jump straight back to 0
+  // Jump 0 -> 4, wait for cache to settle near page 4 (p4 has 4 cards incl. unique bottom row y=3), then jump back to 0
   await page.evaluate(() => {
     const p = document.getElementById('pager');
     p.scrollLeft = 4 * p.clientWidth;
   });
-  await page.waitForTimeout(260);
+  await expect.poll(() => pageAligned(4, 4)).toBe(true);
+  await page.waitForTimeout(240);
   await page.evaluate(() => {
     const p = document.getElementById('pager');
     p.scrollLeft = 0;
   });
-  // Before the 170ms scroll-settle timer fires, renderFrame must rebuild so page 0 already has quads
+  // Before the 170ms scroll-settle timer fires, renderFrame must rebuild so page 0's quads are aligned immediately
   await page.waitForTimeout(60);
-  const afterJump = await page.evaluate(() => ({
-    mode: window.__pbLiquidGlass.mode,
-    cardCount: window.__pbLiquidGlass.cardCount,
-  }));
-  expect(afterJump.mode).toBe('webgl');
-  expect(afterJump.cardCount).toBeGreaterThanOrEqual(2);
+  expect(await page.evaluate(() => window.__pbLiquidGlass.mode)).toBe('webgl');
+  expect(await pageAligned(0, 2)).toBe(true);
 
-  // Verify .page.later removal triggers pageWatch replan & ring style.order re-centering keeps WebGL cards rendered
+  // Verify .page.later removal triggers pageWatch replan & ring style.order re-centering uploads fresh aligned quads
   await page.evaluate(() => {
     const first = document.querySelector('#pager > .page');
     first.classList.add('later');
@@ -477,17 +516,34 @@ test('multi-page jump (0 -> 4 -> 0) rebuilds cache for visible page immediately 
     first.classList.remove('later');
   });
   await expect(page.locator('#pager > .page').first()).toHaveClass(/lg-lens-on/);
-  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => pageAligned(0, 2)).toBe(true);
 
+  await page.evaluate(() => {
+    const pager = document.getElementById('pager');
+    pager.style.scrollSnapType = 'none';
+    pager.style.overflowAnchor = 'none';
+    pager.querySelectorAll(':scope > .page.later').forEach((p) => p.classList.remove('later'));
+  });
+  await page.waitForTimeout(240);
+  const uploadsBeforeRing = await page.evaluate(() => window.__lgQuadUploads);
   await page.evaluate(() => {
     const pages = [...document.querySelectorAll('#pager > .page')];
     pages.forEach((p, idx) => { p.style.order = String((idx + 2) % pages.length); });
   });
-  await page.waitForTimeout(80);
-  await expect.poll(() => page.evaluate(() => window.__pbLiquidGlass.cardCount)).toBeGreaterThanOrEqual(2);
+  // Reordering with scrollSnapType/overflowAnchor off and no pending .later mutations keeps scrollLeft === 0 ->
+  // ONLY offset-drift detection triggers a fresh VBO upload aligned to p4's 4 cards (incl. bottom row y=3)
+  await expect.poll(() => page.evaluate(() => window.__lgQuadUploads)).toBeGreaterThan(uploadsBeforeRing);
+  await expect.poll(() => pageAligned(4, 4)).toBe(true);
+  expect(await page.evaluate(() => document.getElementById('pager').scrollLeft)).toBe(0);
+
   await page.evaluate(() => {
-    document.querySelectorAll('#pager > .page').forEach((p) => { p.style.order = ''; });
+    const pager = document.getElementById('pager');
+    pager.querySelectorAll(':scope > .page').forEach((p) => { p.style.order = ''; });
+    pager.scrollLeft = 0;
+    pager.style.overflowAnchor = '';
+    pager.style.scrollSnapType = '';
   });
+  await expect.poll(() => pageAligned(0, 2)).toBe(true);
 
   // Verify hidden startup -> visibility restoration calls sync() and renders cleanly
   await page.addInitScript(() => {
