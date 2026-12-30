@@ -44,6 +44,7 @@ const drawn = new Map();   // page -> what its Tier 2 canvas was drawn from
 let glEngine = null;
 let glFallbackReason = null; // non-null once WebGL fails, loses context, trips watchdog, or is forced off
 let glRetryTimer = 0;
+let glRetryAt = 0;
 let glSlowRetries = 0;
 let lastEnvKey = '';
 const cardSizes = new WeakMap(); // el -> "w,h" to ignore no-op ResizeObserver firings
@@ -463,19 +464,37 @@ function shifting() {
 
 // ---------- Tier 1 WebGL lifecycle & seamless fallback ----------
 
+function armSlowRetry() {
+  clearTimeout(glRetryTimer);
+  glRetryTimer = 0;
+  if (!pager || glFallbackReason !== 'slow-fps' || !glRetryAt) return;
+  const wait = glRetryAt - Date.now();
+  if (wait <= 0) {
+    glRetryAt = 0;
+    glFallbackReason = null;
+    return;
+  }
+  glRetryTimer = setTimeout(() => {
+    glRetryTimer = 0;
+    if (!pager || glFallbackReason !== 'slow-fps') return;
+    glRetryAt = 0;
+    glFallbackReason = null;
+    syncMode();
+  }, wait);
+}
+
 function handleGlFallback(reason) {
   glFallbackReason = reason || 'fallback';
   glEngine = null;
   // Transient slow-fps spike (e.g. cold boot with 8 heavy widgets) recovers once after 30s cooldown
   // instead of permanently killing dynamic WebGL for the entire session.
   clearTimeout(glRetryTimer);
+  glRetryTimer = 0;
+  glRetryAt = 0;
   if (glFallbackReason === 'slow-fps' && glSlowRetries < 1) {
     glSlowRetries++;
-    glRetryTimer = setTimeout(() => {
-      if (!pager || glFallbackReason !== 'slow-fps') return;
-      glFallbackReason = null;
-      syncMode();
-    }, 30000);
+    glRetryAt = Date.now() + 30000;
+    armSlowRetry();
   }
   if (pager && usable()) {
     movedAt = 0; // draw Tier 2 immediately without waiting for scroll cooldown
@@ -692,7 +711,8 @@ export function setLiquidGlassLens(on) {
       if (motionQuery.addEventListener) motionQuery.addEventListener('change', plan);
       else if (motionQuery.addListener) motionQuery.addListener(plan);
     }
-    // Start Tier 1 WebGL immediately if eligible (no initial flash), else defer to plan() for Tier 2
+    // Re-arm any pending slow-fps recovery whose cooldown survived a theme switch, then start Tier 1 WebGL immediately
+    armSlowRetry();
     watch();
     if (canUseWebGL()) {
       startWebGL();
@@ -703,6 +723,7 @@ export function setLiquidGlassLens(on) {
   }
   clearTimeout(timer);
   clearTimeout(glRetryTimer);
+  glRetryTimer = 0;
   run++;
   stopWebGL();
   pager.removeEventListener('scroll', onScroll);
@@ -757,6 +778,8 @@ window.__pbLiquidGlass = {
   get rafActive() { return glEngine ? glEngine.stats().rafActive : false; },
   forceFallback(reason = 'manual') {
     clearTimeout(glRetryTimer);
+    glRetryTimer = 0;
+    glRetryAt = 0;
     glFallbackReason = String(reason || 'manual');
     if (glEngine) stopWebGL();
     if (pager && usable()) {
@@ -767,6 +790,8 @@ window.__pbLiquidGlass = {
   },
   restoreWebGL() {
     clearTimeout(glRetryTimer);
+    glRetryTimer = 0;
+    glRetryAt = 0;
     glFallbackReason = null;
     glSlowRetries = 0;
     if (window.__pbLiquidGlassForceCanvas) delete window.__pbLiquidGlassForceCanvas;

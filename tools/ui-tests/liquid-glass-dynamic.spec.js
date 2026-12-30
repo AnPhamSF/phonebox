@@ -509,5 +509,23 @@ test('WebGL cards preserve WCAG >= 4.5:1 text contrast over aurora and over a pu
   expect(whiteRatios['--text']).toBeGreaterThanOrEqual(4.5);
   expect(whiteRatios['--muted']).toBeGreaterThanOrEqual(4.5);
   expect(whiteRatios['--dim']).toBeGreaterThanOrEqual(4.5);
+
+  // Default note with 0% fill over undimmed white wallpaper retains contrast-safe backing for pale note text
+  const noteCards = [
+    { id: 'sticky0', type: 'note', x: 0, y: 0, w: 6, h: 3, options: { text: 'Readable note', color: '#fbbf24' }, appearance: { fill: 0 } },
+  ];
+  await show(page, { wallpaper: { dim: 0, blur: 0 } }, noteCards, 'whiteNote');
+  await expect(page.locator('#lgGl')).toHaveCount(1);
+  await page.waitForTimeout(200);
+  const noteContrast = await page.evaluate(async () => {
+    const el = document.querySelector('.w.w-note.bare');
+    const txt = el.querySelector('.note-t');
+    const bg = getComputedStyle(el).backgroundColor;
+    const fg = getComputedStyle(txt).color;
+    return { bg, fg };
+  });
+  expect(noteContrast.bg).toContain('rgba(11, 16, 30,');
+  const noteRatios = await cardContrast(page, page.locator('.w.w-note.bare').first());
+  expect(noteRatios['--text']).toBeGreaterThanOrEqual(4.5);
   expect(errors).toEqual([]);
 });
