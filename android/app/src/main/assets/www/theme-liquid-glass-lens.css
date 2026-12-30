@@ -40,12 +40,12 @@ html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no
 }
 
 /* Notes (.w-note, both default .bare and .card): keep custom sticky-note hue as a translucent wash over live WebGL refraction,
-   and blend in a contrast-safe dark backing as --tile-fill approaches 0 so pale note text stays readable on white wallpapers. */
+   and blend in a contrast-safe dark backing (cubic fade) as --tile-fill drops below 1 so pale note text stays >= 4.5:1 at every fill on white wallpapers. */
 html[data-theme="liquid-glass"]:not(.safe-gfx) body.lg-gl-on:not(.e-ink):not(.no-shadows) .page.lg-lens-on .w.w-note:not([data-widget-surface="flat"]):not([data-widget-surface="borderless"]):not(.bare-html) {
-  background: rgba(11, 16, 30, calc((1 - var(--tile-fill, 1)) * .86));
+  background: rgba(11, 16, 30, calc((1 - var(--tile-fill, 1) * var(--tile-fill, 1) * var(--tile-fill, 1)) * .86));
   background:
     linear-gradient(160deg, color-mix(in srgb, var(--n) 24%, transparent), color-mix(in srgb, var(--n) 8%, transparent)),
-    rgba(11, 16, 30, calc((1 - var(--tile-fill, 1)) * .86));
+    rgba(11, 16, 30, calc((1 - var(--tile-fill, 1) * var(--tile-fill, 1) * var(--tile-fill, 1)) * .86));
   border-color: rgba(255, 255, 255, .28);
   border-color: color-mix(in srgb, var(--n) 42%, rgba(255, 255, 255, .28));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .36), inset 0 -1px 0 rgba(255, 255, 255, .20);

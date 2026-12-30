@@ -510,22 +510,70 @@ test('WebGL cards preserve WCAG >= 4.5:1 text contrast over aurora and over a pu
   expect(whiteRatios['--muted']).toBeGreaterThanOrEqual(4.5);
   expect(whiteRatios['--dim']).toBeGreaterThanOrEqual(4.5);
 
-  // Default note with 0% fill over undimmed white wallpaper retains contrast-safe backing for pale note text
+  // Default note at 0% and 60% fill over undimmed white wallpaper retains >= 4.5:1 contrast for actual .note-t text
   const noteCards = [
-    { id: 'sticky0', type: 'note', x: 0, y: 0, w: 6, h: 3, options: { text: 'Readable note', color: '#fbbf24' }, appearance: { fill: 0 } },
+    { id: 'sticky0', type: 'note', x: 0, y: 3, w: 6, h: 3, options: { text: 'Zero fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 0 } },
+    { id: 'sticky60', type: 'note', x: 6, y: 3, w: 6, h: 3, options: { text: 'Mid fill note', color: '#fbbf24' }, appearance: { useGlobalFill: false, widgetFill: 60 } },
   ];
   await show(page, { wallpaper: { dim: 0, blur: 0 } }, noteCards, 'whiteNote');
   await expect(page.locator('#lgGl')).toHaveCount(1);
   await page.waitForTimeout(200);
-  const noteContrast = await page.evaluate(async () => {
-    const el = document.querySelector('.w.w-note.bare');
-    const txt = el.querySelector('.note-t');
-    const bg = getComputedStyle(el).backgroundColor;
-    const fg = getComputedStyle(txt).color;
-    return { bg, fg };
+  const noteSpecs = await page.evaluate(() => {
+    const firstPage = document.querySelector('#pager > .page');
+    return Array.from(firstPage.querySelectorAll('.w.w-note.bare')).map((el) => {
+      const s = getComputedStyle(el);
+      const txt = el.querySelector('.note-t');
+      const rgba = (s.backgroundColor.match(/[\d.]+/g) || []).map(Number);
+      return {
+        tileFill: s.getPropertyValue('--tile-fill').trim(),
+        rgb: rgba.slice(0, 3),
+        alpha: rgba.length >= 4 ? rgba[3] : 1,
+        fg: getComputedStyle(txt).color,
+      };
+    });
   });
-  expect(noteContrast.bg).toContain('rgba(11, 16, 30,');
-  const noteRatios = await cardContrast(page, page.locator('.w.w-note.bare').first());
-  expect(noteRatios['--text']).toBeGreaterThanOrEqual(4.5);
+  expect(noteSpecs).toHaveLength(2);
+  expect(noteSpecs[0].tileFill).toBe('0');
+  expect(noteSpecs[0].rgb).toEqual([11, 16, 30]);
+  expect(noteSpecs[0].alpha).toBeGreaterThanOrEqual(0.8);
+  expect(noteSpecs[1].tileFill).toBe('0.6');
+  expect(noteSpecs[1].rgb).toEqual([11, 16, 30]);
+  expect(noteSpecs[1].alpha).toBeGreaterThanOrEqual(0.6);
+
+  const noteEls = page.locator('#pager > .page').first().locator('.w.w-note.bare');
+  await page.addStyleTag({ content: '.w * { visibility: hidden !important; } *, *::before, *::after { transition: none !important; }' });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  for (let i = 0; i < 2; i++) {
+    const fg = noteSpecs[i].fg;
+    const box = await noteEls.nth(i).boundingBox();
+    const shot = await page.screenshot({
+      clip: { x: Math.round(box.x + 8), y: Math.round(box.y + 8), width: Math.max(8, Math.round(box.width - 16)), height: Math.max(8, Math.round(box.height - 16)) },
+    });
+    const ratio = await page.evaluate(async ({ b64, fgColor }) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + b64;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+      const lum = (r, g2, b) => 0.2126 * lin(r) + 0.7152 * lin(g2) + 0.0722 * lin(b);
+      let bright = 0;
+      for (let p = 0; p < d.length; p += 4) bright = Math.max(bright, lum(d[p], d[p + 1], d[p + 2]));
+      const fc = document.createElement('canvas');
+      fc.width = 1;
+      fc.height = 1;
+      const fgCtx = fc.getContext('2d');
+      fgCtx.fillStyle = fgColor;
+      fgCtx.fillRect(0, 0, 1, 1);
+      const [fr, fg2, fb] = fgCtx.getImageData(0, 0, 1, 1).data;
+      const textLum = lum(fr, fg2, fb);
+      return (Math.max(textLum, bright) + 0.05) / (Math.min(textLum, bright) + 0.05);
+    }, { b64: shot.toString('base64'), fgColor: fg });
+    expect(ratio, `note[${i}] fill=${noteSpecs[i].tileFill}`).toBeGreaterThanOrEqual(4.5);
+  }
   expect(errors).toEqual([]);
 });
