@@ -218,8 +218,13 @@ public sealed class DiskRatesTests : IDisposable
     public void LiveMacDiskRatesReadRootVolumeStatistics()
     {
         if (!OperatingSystem.IsMacOS()) return;
+        var t0 = MacDiskRates.MonotonicMs();
         using var sampler = new MacDiskRates();
-        DiskInfo[] disks = [new("/", 10, 100, true, "/")];
+        DiskInfo[] disks =
+        [
+            new("/", 10, 100, true, "/"),
+            new("tmp", 10, 100, false, _dir),
+        ];
 
         Assert.Null(sampler.Sample(disks)); // primes counters
 
@@ -234,12 +239,16 @@ public sealed class DiskRatesTests : IDisposable
         _ = File.ReadAllBytes(file);
         Thread.Sleep(50);
 
+        Assert.True(MacDiskRates.MonotonicMs() > t0);
         var rates = sampler.Sample(disks);
         Assert.NotNull(rates);
         Assert.True(rates!.TryGetValue("/", out var rootRate));
         Assert.True(double.IsFinite(rootRate.Read) && rootRate.Read >= 0);
         Assert.True(double.IsFinite(rootRate.Write) && rootRate.Write >= 0);
-        Assert.True(rootRate.Write > 0 || rootRate.Read > 0);
+        Assert.True(rates.TryGetValue(_dir, out var probeRate));
+        Assert.True(double.IsFinite(probeRate.Read) && probeRate.Read >= 0);
+        Assert.True(double.IsFinite(probeRate.Write) && probeRate.Write >= 0);
+        Assert.True(probeRate.Write > 0 || probeRate.Read > 0);
     }
 #endif
 }

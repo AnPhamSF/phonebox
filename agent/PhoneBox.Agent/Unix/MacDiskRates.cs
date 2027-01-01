@@ -15,6 +15,7 @@ internal sealed class MacDiskRates(Func<string, MacDriveReading?>? readMount = n
     private const long MaxGapMs = 10_000;
     private const int MaxDepth = 32;
     private const int MaxVisited = 256;
+    private const int ClockMonotonicRaw = 4; // CLOCK_MONOTONIC_RAW: monotonic and keeps advancing across macOS sleep
 
     // struct statfs with 64-bit inodes (only layout on arm64; statfs$INODE64 on x86_64):
     // f_mntfromname is char[1024] at byte offset 1112 of 2168 bytes.
@@ -26,7 +27,7 @@ internal sealed class MacDiskRates(Func<string, MacDriveReading?>? readMount = n
     private static readonly nint SInt64 = 4; // kCFNumberSInt64Type
 
     private readonly Func<string, MacDriveReading?> _readMount = readMount ?? ReadMount;
-    private readonly Func<long> _clock = clock ?? (() => Environment.TickCount64);
+    private readonly Func<long> _clock = clock ?? MonotonicMs;
     private readonly Dictionary<string, (MacDriveReading Reading, long AtMs)> _last = new(StringComparer.Ordinal);
 
     internal int TrackedCount => _last.Count;
@@ -90,6 +91,20 @@ internal sealed class MacDiskRates(Func<string, MacDriveReading?>? readMount = n
             return null;
         var suffix = mntFromName[prefix.Length..];
         return suffix.Length > 0 && !suffix.Contains('/') ? suffix : null;
+    }
+
+    internal static long MonotonicMs()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                var ns = clock_gettime_nsec_np(ClockMonotonicRaw);
+                if (ns != 0) return (long)(ns / 1_000_000);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or SEHException) { }
+        }
+        return Environment.TickCount64;
     }
 
     internal static MacDriveReading? ReadMount(string mountPoint)
@@ -258,6 +273,8 @@ internal sealed class MacDiskRates(Func<string, MacDriveReading?>? readMount = n
     private static extern int StatfsArm([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buf);
     [DllImport(LibSystem, EntryPoint = "statfs$INODE64", SetLastError = true)]
     private static extern int StatfsX64([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buf);
+    [DllImport(LibSystem)]
+    private static extern ulong clock_gettime_nsec_np(int clockId);
 
     [DllImport(IOKit)]
     private static extern IntPtr IOBSDNameMatching(uint mainPort, uint options,
